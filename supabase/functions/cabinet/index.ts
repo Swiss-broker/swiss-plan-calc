@@ -19,6 +19,12 @@ import {
   createSeatCheckout,
   stripePost,
   stripeDelete,
+  sendBrevo,
+  cabinetContext,
+  seatModeOf,
+  cabinetWelcomeEmail,
+  cabinetPaymentReminderEmail,
+  cabinetPatronEmail,
   type Svc,
 } from "../_shared/cabinet.ts";
 
@@ -71,6 +77,8 @@ type Invite = {
 const PROFILE_COLS =
   "id,email,first_name,last_name,plan,cabinet_role,cabinet_root_id,cabinet_payer,cabinet_seat_subscription_id";
 const PROTECTED_PLANS = new Set(["internal", "demo"]);
+/** Plans qui ouvrent l'accès au logiciel (même règle que le site). */
+const ACCESS_PLANS = new Set(["active", "internal", "demo"]);
 /** Cabinets dont les sièges « le cabinet paie » sont offerts (aucun paiement
  *  Stripe) : ceux dont le patron a un compte interne SwissBroker Pro. */
 const isFreeSeatPatron = (p: Profile) => p.plan === "internal";
@@ -169,7 +177,9 @@ function str(v: unknown, max = 200): string {
 }
 
 // ── Adhésion : cœur commun (compte existant ou compte tout juste créé) ──
-async function acceptInvite(env: Env, svc: Svc, invite: Invite, userId: string, userEmail: string) {
+/** Rejoint le cabinet ; renvoie true si le collaborateur doit encore régler
+ *  sa cotisation avant d'accéder à son espace. */
+async function acceptInvite(env: Env, svc: Svc, invite: Invite, userId: string, userEmail: string): Promise<boolean> {
   if (invite.status !== "pending" || new Date(invite.expires_at).getTime() <= Date.now()) {
     throw new HttpError("INVITE_EXPIRED", 410);
   }
@@ -208,13 +218,85 @@ async function acceptInvite(env: Env, svc: Svc, invite: Invite, userId: string, 
       cabinet_joined_at: new Date().toISOString(),
       brokerage_name: cabinet.name,
       plan: nextPlan,
+      cabinet_payment_reminders_sent: 0,
     },
   });
   await logPlan(svc, userId, me.plan, nextPlan, "cabinet_joined");
   if (paidByCabinet) await stopOwnRenewals(env.stripeKey, userEmail);
 
-  const name = `${me.first_name ?? invite.first_name ?? ""} ${me.last_name ?? invite.last_name ?? ""}`.trim() || userEmail;
-  await notify(svc, invite.cabinet_root_id, "team_member_joined", "Nouveau collaborateur", `${name} a rejoint votre cabinet.`, "/cabinet");
+  const firstName = me.first_name ?? invite.first_name ?? "";
+  const name = `${firstName} ${me.last_name ?? invite.last_name ?? ""}`.trim() || userEmail;
+  const paymentRequired = !ACCESS_PLANS.has(nextPlan);
+  const ctx = await cabinetContext(svc, invite.cabinet_root_id);
+  const mode = seatModeOf(invite.payer, ctx.patronPlan);
+
+  // Au collaborateur : bienvenue si son accès est ouvert, sinon la dernière
+  // étape (régler sa cotisation). Au patron : notification et e-mail.
+  const toMember = paymentRequired
+    ? cabinetPaymentReminderEmail({ firstName, cabinetName: ctx.cabinetName, siteUrl: env.siteUrl, reminder: 0 })
+    : cabinetWelcomeEmail({ firstName, cabinetName: ctx.cabinetName, mode, siteUrl: env.siteUrl });
+  await sendBrevo(env.brevoKey, userEmail, toMember.subject, toMember.html);
+  await notify(
+    svc,
+    invite.cabinet_root_id,
+    "team_member_joined",
+    "Nouveau collaborateur",
+    paymentRequired
+      ? `${name} a rejoint votre cabinet. Son accès s'ouvrira dès qu'il aura réglé sa cotisation.`
+      : `${name} a rejoint votre cabinet.`,
+    "/cabinet",
+  );
+  if (ctx.patronEmail) {
+    const toPatron = cabinetPatronEmail({
+      patronFirstName: ctx.patronFirstName,
+      memberName: name,
+      cabinetName: ctx.cabinetName,
+      event: paymentRequired ? "joined_payment_pending" : "joined",
+      siteUrl: env.siteUrl,
+    });
+    await sendBrevo(env.brevoKey, ctx.patronEmail, toPatron.subject, toPatron.html);
+  }
+  return paymentRequired;
+}
+
+/** Rappels J+2, J+7 et J+14 aux collaborateurs qui n'ont pas encore réglé
+ *  leur cotisation (appelé chaque jour par le planificateur de la base). */
+async function sendPaymentReminders(env: Env, svc: Svc): Promise<number> {
+  const r = await rest<Array<{
+    id: string;
+    email: string | null;
+    first_name: string | null;
+    cabinet_root_id: string;
+    cabinet_joined_at: string;
+    cabinet_payment_reminders_sent: number | null;
+  }>>(
+    svc,
+    "profiles?cabinet_role=eq.courtier&cabinet_payer=eq.self&plan=not.in.(active,internal,demo)&cabinet_joined_at=not.is.null&select=id,email,first_name,cabinet_root_id,cabinet_joined_at,cabinet_payment_reminders_sent",
+  );
+  let sent = 0;
+  for (const m of r.data ?? []) {
+    if (!m.email) continue;
+    const days = Math.floor((Date.now() - new Date(m.cabinet_joined_at).getTime()) / 86_400_000);
+    const due = days >= 14 ? 3 : days >= 7 ? 2 : days >= 2 ? 1 : 0;
+    const already = m.cabinet_payment_reminders_sent ?? 0;
+    if (due <= already) continue;
+    const ctx = await cabinetContext(svc, m.cabinet_root_id);
+    const mail = cabinetPaymentReminderEmail({
+      firstName: m.first_name ?? "",
+      cabinetName: ctx.cabinetName,
+      siteUrl: env.siteUrl,
+      reminder: due as 1 | 2 | 3,
+    });
+    if (await sendBrevo(env.brevoKey, m.email, mail.subject, mail.html)) {
+      await rest(svc, `profiles?id=eq.${m.id}`, {
+        method: "PATCH",
+        prefer: "return=minimal",
+        body: { cabinet_payment_reminders_sent: due },
+      });
+      sent++;
+    }
+  }
+  return sent;
 }
 
 /**
@@ -271,10 +353,11 @@ export async function handleCabinetRequest(req: Request, env: Env): Promise<Resp
       }
       if (invite.status === "accepted") return json({ error: "INVITE_USED" }, 410);
       if (new Date(invite.expires_at).getTime() <= Date.now()) return json({ error: "INVITE_EXPIRED" }, 410);
-      const cabinet = await getCabinet(svc, invite.cabinet_root_id);
+      const ctx = await cabinetContext(svc, invite.cabinet_root_id);
       const existing = await getProfileByEmail(svc, invite.email);
       return json({
-        cabinetName: cabinet?.name ?? "",
+        cabinetName: ctx.cabinetName,
+        mode: seatModeOf(invite.payer, ctx.patronPlan),
         email: invite.email,
         firstName: invite.first_name ?? "",
         lastName: invite.last_name ?? "",
@@ -312,8 +395,21 @@ export async function handleCabinetRequest(req: Request, env: Env): Promise<Resp
         console.error("Création du compte impossible", created.status, JSON.stringify(user));
         return json({ error: created.status === 422 ? "ACCOUNT_EXISTS" : "SIGNUP_FAILED" }, created.status === 422 ? 409 : 500);
       }
-      await acceptInvite(env, svc, invite, user.id, invite.email);
-      return json({ ok: true, email: invite.email });
+      const paymentRequired = await acceptInvite(env, svc, invite, user.id, invite.email);
+      return json({ ok: true, email: invite.email, paymentRequired });
+    }
+
+    // ── Planificateur de la base : rappels de paiement quotidiens ──
+    if (action === "payment_reminders") {
+      const token = req.headers.get("x-internal-token");
+      const ok = token
+        ? await rest<boolean>(svc, "rpc/verify_internal_alert_token", {
+            method: "POST",
+            body: { secret_name: "internal_cabinet_reminder_token", token },
+          })
+        : null;
+      if (ok?.data !== true) return json({ error: "FORBIDDEN" }, 403);
+      return json({ ok: true, sent: await sendPaymentReminders(env, svc) });
     }
 
     // ── Toutes les autres actions : courtier connecté ──
@@ -323,8 +419,8 @@ export async function handleCabinetRequest(req: Request, env: Env): Promise<Resp
     if (action === "accept") {
       const invite = await getInviteByToken(svc, str(body?.token, 100));
       if (!invite) return json({ error: "INVITE_NOT_FOUND" }, 404);
-      await acceptInvite(env, svc, invite, caller.id, caller.email);
-      return json({ ok: true });
+      const paymentRequired = await acceptInvite(env, svc, invite, caller.id, caller.email);
+      return json({ ok: true, paymentRequired });
     }
 
     if (action === "create") {

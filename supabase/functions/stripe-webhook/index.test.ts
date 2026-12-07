@@ -71,6 +71,7 @@ let brevoCalls: Array<{ to: unknown; htmlContent: string }> = [];
 let frozenCommissionCentimes: number | null = null;
 const profiles: Record<string, { email: string; first_name: string; plan?: string }> = {
   "broker-A": { email: "broker-a@x.ch", first_name: "Anna" },
+  "root-1": { email: "patron@x.ch", first_name: "James", plan: "active" },
 };
 const clients: Record<string, { first_name: string; last_name: string }> = {
   "client-1": { first_name: "Jean", last_name: "Dupont" },
@@ -81,6 +82,7 @@ const profilesByEmail: Record<string, { id: string; plan: string }> = {
   "demo@x.ch": { id: "broker-demo", plan: "demo" },
   "patron@x.ch": { id: "root-1", plan: "active" },
   "collab@x.ch": { id: "member-2", plan: "active", cabinet_payer: "cabinet" } as { id: string; plan: string },
+  "nina@x.ch": { id: "member-3", plan: "trial", email: "nina@x.ch", first_name: "Nina", last_name: "K", cabinet_role: "courtier", cabinet_root_id: "root-1", cabinet_payer: "self" } as { id: string; plan: string },
 };
 let patchedProfiles: Array<{ email: string; body: Record<string, unknown> }> = [];
 let cabinetCalls: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
@@ -406,5 +408,23 @@ describe("stripe-webhook — sièges payés par un cabinet", () => {
     };
     await handleStripeWebhookRequest(await signedStripeRequest(event), ENV);
     expect(patchedProfiles).toEqual([{ email: "patron@x.ch", body: { plan: "expired" } }]);
+  });
+});
+
+describe("stripe-webhook — collaborateur qui règle lui-même sa cotisation", () => {
+  it("accès activé, e-mail de bienvenue au collaborateur et e-mail au patron", async () => {
+    const event = checkoutSessionCompletedEvent({ mode: "subscription", email: "nina@x.ch" });
+    await handleStripeWebhookRequest(await signedStripeRequest(event), ENV);
+    expect(patchedProfiles).toEqual([{ email: "nina@x.ch", body: { plan: "active" } }]);
+    const welcome = brevoCalls.find((c) => JSON.stringify(c.to).includes("nina@x.ch"));
+    expect(welcome?.htmlContent).toContain("Bienvenue dans le cabinet Piliarys");
+    const patron = brevoCalls.find((c) => JSON.stringify(c.to).includes("patron@x.ch"));
+    expect(patron?.htmlContent).toContain("Nina K a réglé sa cotisation");
+  });
+
+  it("un courtier indépendant qui paie ne reçoit pas d'e-mail de cabinet", async () => {
+    const event = checkoutSessionCompletedEvent({ mode: "subscription", email: "nouveau@x.ch" });
+    await handleStripeWebhookRequest(await signedStripeRequest(event), ENV);
+    expect(brevoCalls).toHaveLength(0);
   });
 });

@@ -2134,6 +2134,7 @@ export type Database = {
       }
       bytea_to_text: { Args: { data: string }; Returns: string }
       cabinet_root_of: { Args: { _uid: string }; Returns: string }
+      cabinet_seats_are_free: { Args: { _root: string }; Returns: boolean }
       can_view_broker_appointments: {
         Args: { _owner_id: string; _viewer_id: string }
         Returns: boolean

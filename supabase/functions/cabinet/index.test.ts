@@ -74,6 +74,7 @@ function mockFetch(input: string | URL | Request, init?: RequestInit): Promise<R
     profiles.push({ id, email: body.email, first_name: body.user_metadata.first_name, last_name: body.user_metadata.last_name, plan: "trial", cabinet_role: null, cabinet_root_id: null, cabinet_payer: null, cabinet_seat_subscription_id: null });
     return ok({ id });
   }
+  if (url.pathname === "/rest/v1/rpc/verify_internal_alert_token") return ok(body?.token === "bon-jeton");
   if (url.pathname.startsWith("/rest/v1/rpc/")) return Promise.resolve(new Response(null, { status: 204 }));
   if (url.pathname.startsWith("/rest/v1/")) {
     const table = url.pathname.slice("/rest/v1/".length);
@@ -160,7 +161,7 @@ describe("cabinet — invitations", () => {
     expect(inv).toMatchObject({ status: "pending", payer: "self", role: "courtier" });
     expect(emails).toHaveLength(1);
     expect(emails[0].html).toContain(`/rejoindre-cabinet/${inv!.token}`);
-    expect(emails[0].html).toContain("reste à votre charge");
+    expect(emails[0].html).toContain("est à votre charge");
   });
 
   it("cotisation payée par le cabinet : le patron paie d'abord le siège, aucun e-mail avant le paiement", async () => {
@@ -274,7 +275,8 @@ describe("cabinet — sièges offerts (patron au compte interne)", () => {
     expect(calls.some((c) => c.url.includes("/v1/checkout/sessions"))).toBe(false);
     expect(invites.find((i) => i.email === "zoe@x.ch")).toMatchObject({ status: "pending", payer: "cabinet" });
     expect(emails).toHaveLength(1);
-    expect(emails[0].html).toContain("prise en charge par le cabinet");
+    expect(emails[0].html).toContain("Votre accès à SwissBroker Pro est offert");
+    expect(emails[0].html).not.toContain("cotisation");
   });
 
   it("le collaborateur invité rejoint le cabinet avec un accès actif, sans siège Stripe", async () => {
@@ -306,5 +308,50 @@ describe("cabinet — sièges offerts (patron au compte interne)", () => {
     const res = await call("set_payer", { memberId: M1, payer: "self" }, "tok-root");
     expect(await res.json()).toMatchObject({ effective: "now" });
     expect(m).toMatchObject({ cabinet_payer: "self", plan: "expired" });
+  });
+});
+
+describe("cabinet — e-mails d'arrivée et paiement des collaborateurs qui paient eux-mêmes", () => {
+  it("siège offert : bienvenue au collaborateur (sans parler de cotisation) et e-mail au patron", async () => {
+    invites[0].payer = "cabinet";
+    const res = await call("accept", { token: TOKEN }, "tok-lea");
+    expect(await res.json()).toMatchObject({ ok: true, paymentRequired: false });
+    const welcome = emails.find((e) => JSON.stringify(e.to).includes("lea@x.ch"));
+    expect(welcome?.subject).toBe("Bienvenue dans le cabinet Piliarys");
+    expect(welcome?.html).toContain("offert");
+    expect(welcome?.html).not.toContain("cotisation");
+    const patron = emails.find((e) => JSON.stringify(e.to).includes("james@piliarys.ch"));
+    expect(patron?.subject).toBe("Léa Martin a rejoint votre cabinet");
+  });
+
+  it("collaborateur qui paie lui-même sans cotisation : paiement exigé avant l'accès", async () => {
+    invites[0].payer = "self";
+    invites[0].email = "zoe@x.ch";
+    const res = await call("accept", { token: TOKEN }, "tok-zoe");
+    expect(await res.json()).toMatchObject({ ok: true, paymentRequired: true });
+    expect(profiles.find((p) => p.id === "other-1")).toMatchObject({ plan: "trial", cabinet_payer: "self", cabinet_payment_reminders_sent: 0 });
+    const toMember = emails.find((e) => JSON.stringify(e.to).includes("zoe@x.ch"));
+    expect(toMember?.subject).toContain("réglez votre cotisation");
+    const patron = emails.find((e) => JSON.stringify(e.to).includes("james@piliarys.ch"));
+    expect(patron?.html).toContain("dès qu'il aura réglé sa cotisation");
+  });
+
+  it("rappels J+2, J+7, J+14 : un seul envoi par palier, jamais aux collaborateurs à jour", async () => {
+    const zoe = profiles.find((p) => p.id === "other-1")!;
+    Object.assign(zoe, { cabinet_role: "courtier", cabinet_root_id: "root-1", cabinet_payer: "self", plan: "trial", cabinet_payment_reminders_sent: 0, cabinet_joined_at: new Date(Date.now() - 8 * 86400000).toISOString() });
+    const headers = { "content-type": "application/json", "x-internal-token": "bon-jeton" };
+    const run = () => handleCabinetRequest(new Request("https://edge.local/cabinet", { method: "POST", headers, body: JSON.stringify({ action: "payment_reminders" }) }), ENV);
+    expect(await (await run()).json()).toMatchObject({ sent: 1 });
+    expect(zoe.cabinet_payment_reminders_sent).toBe(2);
+    expect(emails[0].subject).toContain("Rappel");
+    expect(await (await run()).json()).toMatchObject({ sent: 0 });
+  });
+
+  it("rappels : refusés sans le jeton du planificateur", async () => {
+    const res = await handleCabinetRequest(
+      new Request("https://edge.local/cabinet", { method: "POST", headers: { "x-internal-token": "faux" }, body: JSON.stringify({ action: "payment_reminders" }) }),
+      ENV,
+    );
+    expect(res.status).toBe(403);
   });
 });

@@ -462,7 +462,9 @@ function AccountPage() {
           )}
           {isCollaborator && cabinet.payer === "cabinet" && plan !== "expired" && (
             <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 text-sm">
-              Votre cotisation annuelle est prise en charge par le cabinet {cabinet.cabinetName}.
+              {cabinet.freeSeats
+                ? `Votre accès est offert par le cabinet ${cabinet.cabinetName} : vous n'avez rien à payer.`
+                : `Votre cotisation annuelle est prise en charge par le cabinet ${cabinet.cabinetName}.`}
             </div>
           )}
           {plan !== "expired" && !(isCollaborator && cabinet.payer === "cabinet") && (

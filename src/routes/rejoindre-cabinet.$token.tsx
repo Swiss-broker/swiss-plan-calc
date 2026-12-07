@@ -24,8 +24,19 @@ type Info = {
   firstName: string;
   lastName: string;
   payer: "cabinet" | "self";
+  /** free : accès offert ; cabinet : payé par le cabinet ; self : à sa charge. */
+  mode: "free" | "cabinet" | "self";
   accountExists: boolean;
 };
+
+// Cotisation à la charge du collaborateur : son espace reste fermé tant
+// qu'elle n'est pas réglée, on l'envoie donc directement au paiement.
+async function goToPayment(): Promise<boolean> {
+  const { data, error } = await supabase.functions.invoke("stripe-checkout", { body: {} });
+  if (error || !data?.url) return false;
+  window.location.href = data.url;
+  return true;
+}
 
 function JoinCabinetPage() {
   const { token } = Route.useParams();
@@ -50,8 +61,17 @@ function JoinCabinetPage() {
   }, [token]);
 
   const finish = async () => {
-    await callCabinet("accept", { token });
-    toast.success(`Bienvenue dans le cabinet ${info?.cabinetName ?? ""}`);
+    const res = await callCabinet<{ paymentRequired?: boolean }>("accept", { token });
+    await afterJoin(!!res.paymentRequired);
+  };
+
+  const afterJoin = async (paymentRequired: boolean) => {
+    if (paymentRequired) {
+      toast.success(`Vous avez rejoint ${info?.cabinetName ?? "le cabinet"}. Dernière étape : votre cotisation.`);
+      if (await goToPayment()) return;
+    } else {
+      toast.success(`Bienvenue dans le cabinet ${info?.cabinetName ?? ""}`);
+    }
     navigate({ to: "/dashboard" });
   };
 
@@ -90,15 +110,19 @@ function JoinCabinetPage() {
     if (password !== confirm) return toast.error("Les deux mots de passe ne correspondent pas.");
     setBusy(true);
     try {
-      await callCabinet("signup_accept", { token, password, first_name: firstName.trim(), last_name: lastName.trim() });
+      const res = await callCabinet<{ paymentRequired?: boolean }>("signup_accept", {
+        token,
+        password,
+        first_name: firstName.trim(),
+        last_name: lastName.trim(),
+      });
       const { error: signInError } = await supabase.auth.signInWithPassword({ email: info.email, password });
       if (signInError) {
         toast.success("Compte créé. Connectez-vous avec votre adresse e-mail et votre mot de passe.");
         navigate({ to: "/auth" });
         return;
       }
-      toast.success(`Bienvenue dans le cabinet ${info.cabinetName}`);
-      navigate({ to: "/dashboard" });
+      await afterJoin(!!res.paymentRequired);
     } catch (err) {
       toast.error((err as Error).message);
       setBusy(false);
@@ -128,9 +152,11 @@ function JoinCabinetPage() {
               <CardTitle>Rejoindre {info.cabinetName}</CardTitle>
               <CardDescription>
                 Invitation pour <strong>{info.email}</strong>.{" "}
-                {info.payer === "cabinet"
-                  ? "Votre cotisation annuelle est prise en charge par le cabinet."
-                  : "Votre cotisation annuelle reste à votre charge."}{" "}
+                {info.mode === "free"
+                  ? "Votre accès est offert : vous n'avez rien à payer."
+                  : info.mode === "cabinet"
+                    ? "Votre cotisation annuelle est prise en charge par le cabinet."
+                    : "Votre cotisation annuelle (99 CHF/an) est à votre charge : vous la réglerez juste après avoir créé votre compte."}{" "}
                 Vos rendez-vous sont encaissés sur le compte du cabinet : aucun compte bancaire à fournir.
               </CardDescription>
             </CardHeader>

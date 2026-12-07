@@ -14,9 +14,11 @@ export interface CabinetState {
   cabinetAddress: string | null;
   /** Collaborateur : qui paie sa cotisation annuelle. */
   payer: "cabinet" | "self" | null;
+  /** Sièges « le cabinet paie » offerts (cabinet d'un compte interne). */
+  freeSeats: boolean;
 }
 
-const EMPTY: CabinetState = { role: null, rootId: null, cabinetName: null, cabinetAddress: null, payer: null };
+const EMPTY: CabinetState = { role: null, rootId: null, cabinetName: null, cabinetAddress: null, payer: null, freeSeats: false };
 
 export function useCabinet() {
   const { user } = useAuth();
@@ -38,6 +40,7 @@ export function useCabinet() {
         .eq("root_id", me.cabinet_root_id)
         .maybeSingle();
       if (!cab) return EMPTY;
+      const { data: free } = await supabase.rpc("cabinet_seats_are_free", { _root: me.cabinet_root_id });
       const role: CabinetRole =
         me.cabinet_role === "root_director" && me.cabinet_root_id === user!.id
           ? "patron"
@@ -50,6 +53,7 @@ export function useCabinet() {
         cabinetName: cab.name,
         cabinetAddress: cab.address,
         payer: (me.cabinet_payer as CabinetState["payer"]) ?? null,
+        freeSeats: free === true,
       };
     },
   });

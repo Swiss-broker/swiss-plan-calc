@@ -414,7 +414,11 @@ function MemberRow({ member, clients, onChanged, freeSeats }: { member: Member; 
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{fullName(member, member.email ?? "")}</span>
-          {member.plan === "expired" && <Badge variant="destructive">Accès suspendu</Badge>}
+          {member.cabinet_payer === "self" && !["active", "internal", "demo"].includes(member.plan) ? (
+            <Badge variant="outline" className="border-amber-400 text-amber-700 dark:text-amber-300">Cotisation à régler</Badge>
+          ) : member.plan === "expired" ? (
+            <Badge variant="destructive">Accès suspendu</Badge>
+          ) : null}
         </div>
         <div className="text-xs text-muted-foreground">
           {member.email} · {clients} client{clients > 1 ? "s" : ""}

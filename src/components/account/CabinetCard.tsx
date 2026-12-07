@@ -56,7 +56,11 @@ export function CabinetCard({ defaultName }: { defaultName: string }) {
           <li>Les rendez-vous que vous facturez sont encaissés sur le compte du cabinet : aucun compte bancaire à fournir.</li>
           <li>
             Cotisation annuelle :{" "}
-            {cabinet.payer === "cabinet" ? "prise en charge par le cabinet." : "à votre charge (onglet Abonnement)."}
+            {cabinet.payer === "cabinet"
+              ? cabinet.freeSeats
+                ? "offerte, vous n'avez rien à payer."
+                : "prise en charge par le cabinet."
+              : "à votre charge (onglet Abonnement)."}
           </li>
           <li>Les rapports PDF portent le nom du cabinet.</li>
         </ul>

@@ -80,19 +80,32 @@ export async function sendBrevo(
   return res.ok;
 }
 
+/** Comment l'accès du collaborateur est couvert : offert (cabinet d'un compte
+ *  interne SwissBroker Pro), payé par le cabinet, ou à sa charge. */
+export type SeatMode = "free" | "cabinet" | "self";
+
+export function seatModeOf(payer: "cabinet" | "self" | null, patronPlan: string | null | undefined): SeatMode {
+  if (payer !== "cabinet") return "self";
+  return patronPlan === "internal" ? "free" : "cabinet";
+}
+
+const PRICE_LINE = "99 CHF/an";
+
 export function cabinetInviteEmail(opts: {
   firstName: string;
   cabinetName: string;
   patronName: string;
-  payer: "cabinet" | "self";
+  mode: SeatMode;
   link: string;
 }): { subject: string; html: string } {
   const cab = escapeHtml(opts.cabinetName);
   const subject = `${opts.cabinetName} vous invite sur SwissBroker Pro`;
   const payLine =
-    opts.payer === "cabinet"
-      ? "Votre cotisation annuelle est prise en charge par le cabinet : vous n'avez rien à payer."
-      : "Votre cotisation annuelle SwissBroker Pro reste à votre charge ; vous pourrez la régler depuis votre compte.";
+    opts.mode === "free"
+      ? "Votre accès à SwissBroker Pro est offert : vous n'avez rien à payer."
+      : opts.mode === "cabinet"
+        ? "Votre cotisation annuelle est prise en charge par le cabinet : vous n'avez rien à payer."
+        : `Votre cotisation annuelle SwissBroker Pro (${PRICE_LINE}) est à votre charge : après avoir créé votre compte, vous la réglerez en ligne pour accéder à votre espace.`;
   const html = `
   <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color:#0f172a;">
     <h2 style="color:#0f766e; margin:0 0 16px;">Rejoignez le cabinet ${cab}</h2>
@@ -109,6 +122,26 @@ export function cabinetInviteEmail(opts: {
   return { subject, html };
 }
 
+/** Nom du cabinet, nom et e-mail du patron, et plan du patron. */
+export async function cabinetContext(svc: Svc, rootId: string) {
+  const [cab, root] = await Promise.all([
+    rest<Array<{ name: string }>>(svc, `cabinets?root_id=eq.${rootId}&select=name`),
+    rest<Array<{ first_name: string | null; last_name: string | null; email: string | null; plan: string }>>(
+      svc,
+      `profiles?id=eq.${rootId}&select=first_name,last_name,email,plan`,
+    ),
+  ]);
+  const cabinetName = cab.data?.[0]?.name ?? "votre cabinet";
+  const r = root.data?.[0];
+  return {
+    cabinetName,
+    patronName: `${r?.first_name ?? ""} ${r?.last_name ?? ""}`.trim() || cabinetName,
+    patronFirstName: r?.first_name ?? "",
+    patronEmail: r?.email ?? null,
+    patronPlan: r?.plan ?? null,
+  };
+}
+
 /** Envoie (ou renvoie) l'e-mail d'invitation d'une ligne cabinet_invites. */
 export async function sendCabinetInvite(
   svc: Svc,
@@ -116,24 +149,96 @@ export async function sendCabinetInvite(
   siteUrl: string,
   invite: { cabinet_root_id: string; email: string; first_name: string | null; payer: "cabinet" | "self"; token: string },
 ): Promise<boolean> {
-  const [cab, root] = await Promise.all([
-    rest<Array<{ name: string }>>(svc, `cabinets?root_id=eq.${invite.cabinet_root_id}&select=name`),
-    rest<Array<{ first_name: string | null; last_name: string | null }>>(
-      svc,
-      `profiles?id=eq.${invite.cabinet_root_id}&select=first_name,last_name`,
-    ),
-  ]);
-  const cabinetName = cab.data?.[0]?.name ?? "votre cabinet";
-  const r = root.data?.[0];
-  const patronName = `${r?.first_name ?? ""} ${r?.last_name ?? ""}`.trim() || cabinetName;
+  const ctx = await cabinetContext(svc, invite.cabinet_root_id);
   const { subject, html } = cabinetInviteEmail({
     firstName: invite.first_name ?? "",
-    cabinetName,
-    patronName,
-    payer: invite.payer,
+    cabinetName: ctx.cabinetName,
+    patronName: ctx.patronName,
+    mode: seatModeOf(invite.payer, ctx.patronPlan),
     link: `${siteUrl}/rejoindre-cabinet/${invite.token}`,
   });
   return sendBrevo(brevoKey, invite.email, subject, html);
+}
+
+function shell(title: string, inner: string): string {
+  return `
+  <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color:#0f172a;">
+    <h2 style="color:#0f766e; margin:0 0 16px;">${title}</h2>
+    ${inner}
+    <p style="color:#94a3b8; font-size:12px; margin-top:28px;">SwissBroker Pro</p>
+  </div>`;
+}
+
+function button(link: string, label: string): string {
+  return `<p style="margin:28px 0;"><a href="${link}" style="background:#0f766e; color:#fff; padding:12px 20px; border-radius:8px; text-decoration:none; font-weight:600;">${label}</a></p>`;
+}
+
+/** Bienvenue au collaborateur, une fois son accès ouvert. */
+export function cabinetWelcomeEmail(opts: { firstName: string; cabinetName: string; mode: SeatMode; siteUrl: string }) {
+  const cab = escapeHtml(opts.cabinetName);
+  const accessLine =
+    opts.mode === "free"
+      ? "Votre accès à SwissBroker Pro est offert : vous n'avez rien à payer."
+      : opts.mode === "cabinet"
+        ? "Votre cotisation annuelle est prise en charge par le cabinet."
+        : "Votre cotisation annuelle est bien réglée : votre accès est actif.";
+  return {
+    subject: `Bienvenue dans le cabinet ${opts.cabinetName}`,
+    html: shell(
+      `Bienvenue dans le cabinet ${cab}`,
+      `<p>Bonjour ${escapeHtml(opts.firstName)},</p>
+       <p>Vous faites désormais partie du cabinet <strong>${cab}</strong> sur SwissBroker Pro. ${accessLine}</p>
+       <p>Les rendez-vous que vous facturez à vos clients sont encaissés sur le compte du cabinet : vous n'avez aucun compte bancaire à fournir.</p>
+       ${button(`${opts.siteUrl}/auth`, "Accéder à mon espace")}
+       <p style="font-size:13px; color:#475569;">Connectez-vous avec votre adresse e-mail et le mot de passe choisi lors de votre inscription.</p>`,
+    ),
+  };
+}
+
+/** Dernière étape pour un collaborateur qui paie lui-même (rappels J+2, J+7, J+14). */
+export function cabinetPaymentReminderEmail(opts: { firstName: string; cabinetName: string; siteUrl: string; reminder: 0 | 1 | 2 | 3 }) {
+  const cab = escapeHtml(opts.cabinetName);
+  const title = opts.reminder === 0 ? "Dernière étape : votre cotisation" : "Votre accès vous attend";
+  const lead =
+    opts.reminder === 0
+      ? `Vous avez rejoint le cabinet <strong>${cab}</strong>. Il ne reste qu'une étape pour accéder à votre espace : régler votre cotisation annuelle SwissBroker Pro (${PRICE_LINE}).`
+      : `Vous avez rejoint le cabinet <strong>${cab}</strong>, mais votre cotisation annuelle (${PRICE_LINE}) n'est pas encore réglée : votre espace reste fermé tant que le paiement n'est pas reçu.`;
+  return {
+    subject: opts.reminder === 0 ? `${opts.cabinetName} : réglez votre cotisation pour accéder à votre espace` : `Rappel : votre cotisation SwissBroker Pro (${opts.cabinetName})`,
+    html: shell(
+      title,
+      `<p>Bonjour ${escapeHtml(opts.firstName)},</p>
+       <p>${lead}</p>
+       ${button(`${opts.siteUrl}/auth`, "Régler ma cotisation")}
+       <p style="font-size:13px; color:#475569;">Connectez-vous avec votre adresse e-mail et votre mot de passe : la page de paiement s'affiche directement.</p>`,
+    ),
+  };
+}
+
+/** Au patron : un collaborateur a rejoint le cabinet, ou vient de régler sa cotisation. */
+export function cabinetPatronEmail(opts: {
+  patronFirstName: string;
+  memberName: string;
+  cabinetName: string;
+  event: "joined" | "joined_payment_pending" | "paid";
+  siteUrl: string;
+}) {
+  const who = escapeHtml(opts.memberName);
+  const cab = escapeHtml(opts.cabinetName);
+  const body =
+    opts.event === "paid"
+      ? `<p>${who} a réglé sa cotisation annuelle : son accès au cabinet <strong>${cab}</strong> est désormais actif.</p>`
+      : opts.event === "joined_payment_pending"
+        ? `<p>${who} a rejoint le cabinet <strong>${cab}</strong>. Son accès s'ouvrira dès qu'il aura réglé sa cotisation annuelle ; des rappels lui sont envoyés automatiquement.</p>`
+        : `<p>${who} a rejoint le cabinet <strong>${cab}</strong>. Son accès est actif.</p>`;
+  return {
+    subject:
+      opts.event === "paid" ? `${opts.memberName} a réglé sa cotisation` : `${opts.memberName} a rejoint votre cabinet`,
+    html: shell(
+      opts.event === "paid" ? "Cotisation réglée" : "Nouveau collaborateur",
+      `<p>Bonjour ${escapeHtml(opts.patronFirstName)},</p>${body}${button(`${opts.siteUrl}/cabinet`, "Voir mon cabinet")}`,
+    ),
+  };
 }
 
 async function stripe(stripeKey: string, path: string, params?: Record<string, string>, method = "POST") {

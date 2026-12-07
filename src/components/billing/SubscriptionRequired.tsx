@@ -11,6 +11,7 @@ import { Loader2, ArrowLeft, CreditCard } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
+import { useCabinet } from "@/hooks/useCabinet";
 
 const CALCOM_URL = "https://cal.com/swissbroker/30min";
 
@@ -23,6 +24,7 @@ export function SubscriptionRequired({
 }) {
   const [signingOut, setSigningOut] = useState(false);
   const [paying, setPaying] = useState(false);
+  const cabinet = useCabinet();
 
   // Navigation "dure" (window.location) plutôt que le routeur SPA : le seul
   // mécanisme existant pour rediriger après déconnexion est un effet
@@ -57,10 +59,17 @@ export function SubscriptionRequired({
         <h1 className="text-2xl font-bold tracking-tight">Abonnement requis</h1>
         <p className="mt-1 mb-5 text-xs text-muted-foreground">{email}</p>
 
-        <p className="text-sm text-muted-foreground">
-          Votre compte n'a pas (ou plus) de cotisation annuelle active. Réglez les 99 CHF/an pour
-          débloquer l'accès illimité à tous les calculateurs.
-        </p>
+        {cabinet.role === "collaborateur" ? (
+          <p className="text-sm text-muted-foreground">
+            Vous faites partie du cabinet {cabinet.cabinetName}. Il ne reste qu'une étape : régler votre
+            cotisation annuelle de 99 CHF/an pour accéder à votre espace.
+          </p>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Votre compte n'a pas (ou plus) de cotisation annuelle active. Réglez les 99 CHF/an pour
+            débloquer l'accès illimité à tous les calculateurs.
+          </p>
+        )}
 
         <Button onClick={handlePay} disabled={paying} className="mt-5 h-11 w-full shadow-elegant">
           {paying ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}

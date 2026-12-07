@@ -1,6 +1,16 @@
 // supabase/functions/stripe-webhook/index.ts
 import { computeCommissionCentimes, computeCommissionBreakdown } from "../_shared/commission.ts";
-import { rest, inviteExpiry, sendCabinetInvite, stopOwnRenewals, stripeGet } from "../_shared/cabinet.ts";
+import {
+  rest,
+  inviteExpiry,
+  sendCabinetInvite,
+  stopOwnRenewals,
+  stripeGet,
+  sendBrevo,
+  cabinetContext,
+  cabinetWelcomeEmail,
+  cabinetPatronEmail,
+} from "../_shared/cabinet.ts";
 
 function formatBracketLabel(fromCentimes: number, toCentimes: number | null, rate: number): string {
   const from = (fromCentimes / 100).toLocaleString("fr-CH");
@@ -478,6 +488,24 @@ export async function handleStripeWebhookRequest(req: Request, env: Env): Promis
         // disparaît). updatePlan() applique déjà les gardes internal/demo.
         if (email) {
           await updatePlan(email, "active", "checkout_completed");
+          // Collaborateur d'un cabinet qui paie lui-même : son accès vient de
+          // s'ouvrir. Bienvenue à lui, e-mail et notification au patron.
+          const r = await rest<Array<{ id: string; email: string | null; first_name: string | null; last_name: string | null; cabinet_role: string | null; cabinet_root_id: string | null; cabinet_payer: string | null }>>(
+            svc,
+            `profiles?email=eq.${encodeURIComponent(email)}&select=id,email,first_name,last_name,cabinet_role,cabinet_root_id,cabinet_payer`,
+          );
+          const m = Array.isArray(r.data) ? r.data[0] : null;
+          if (m && m.cabinet_role === "courtier" && m.cabinet_root_id && m.cabinet_payer === "self") {
+            const ctx = await cabinetContext(svc, m.cabinet_root_id);
+            const name = `${m.first_name ?? ""} ${m.last_name ?? ""}`.trim() || email;
+            const welcome = cabinetWelcomeEmail({ firstName: m.first_name ?? "", cabinetName: ctx.cabinetName, mode: "self", siteUrl });
+            await sendBrevo(brevoKey, m.email ?? email, welcome.subject, welcome.html);
+            await createNotification(supabaseUrl, supabaseKey, m.cabinet_root_id, "team_member_joined", "Cotisation réglée", `${name} a réglé sa cotisation : son accès est actif.`, "/cabinet");
+            if (ctx.patronEmail) {
+              const toPatron = cabinetPatronEmail({ patronFirstName: ctx.patronFirstName, memberName: name, cabinetName: ctx.cabinetName, event: "paid", siteUrl });
+              await sendBrevo(brevoKey, ctx.patronEmail, toPatron.subject, toPatron.html);
+            }
+          }
         }
       }
     }
