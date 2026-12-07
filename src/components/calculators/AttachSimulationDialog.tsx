@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useClientCases } from "@/hooks/useClientCases";
+import { useT } from "@/contexts/LanguageContext";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -29,6 +30,7 @@ export function AttachSimulationDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { user } = useAuth();
+  const t = useT();
   const qc = useQueryClient();
   const [clientId, setClientId] = useState("");
   const [caseId, setCaseId] = useState("none");
@@ -69,32 +71,29 @@ export function AttachSimulationDialog({
     },
     onSuccess: () => {
       const c = clients.find((x) => x.id === clientId);
-      toast.success(`Simulation rattachée à ${c ? `${c.first_name} ${c.last_name}` : "ce client"}.`);
+      toast.success(t("attach.toast.ok", { name: c ? `${c.first_name} ${c.last_name}` : t("attach.toast.ok_generic") }));
       qc.invalidateQueries({ queryKey: ["simulation-history"] });
       qc.invalidateQueries({ queryKey: ["case-simulations"] });
       onOpenChange(false);
     },
-    onError: () => toast.error("La simulation n'a pas pu être rattachée. Réessayez."),
+    onError: () => toast.error(t("attach.toast.error")),
   });
 
   return (
     <Dialog open={!!simulation} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Rattacher à un client</DialogTitle>
-          <DialogDescription>
-            « {simulation?.title} » a été enregistrée sans client. Choisissez le client et, si besoin, son
-            dossier : la simulation y sera rangée et reprise dans sa synthèse.
-          </DialogDescription>
+          <DialogTitle>{t("attach.title")}</DialogTitle>
+          <DialogDescription>{t("attach.desc", { title: simulation?.title ?? "" })}</DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label>Client</Label>
+            <Label>{t("attach.client")}</Label>
             {!isLoading && clients.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Vous n'avez encore aucun client.{" "}
+                {t("attach.no_clients")}{" "}
                 <Link to="/clients/new" className="text-primary hover:underline">
-                  Créer un client
+                  {t("attach.create_client")}
                 </Link>
               </p>
             ) : (
@@ -106,7 +105,7 @@ export function AttachSimulationDialog({
                 }}
               >
                 <SelectTrigger>
-                  <SelectValue placeholder="Choisir un client" />
+                  <SelectValue placeholder={t("attach.client.placeholder")} />
                 </SelectTrigger>
                 <SelectContent>
                   {clients.map((c) => (
@@ -120,16 +119,16 @@ export function AttachSimulationDialog({
           </div>
           {clientId && (
             <div className="space-y-1.5">
-              <Label>Dossier</Label>
+              <Label>{t("attach.case")}</Label>
               <Select value={caseId} onValueChange={setCaseId}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Sans dossier (fiche du client)</SelectItem>
+                  <SelectItem value="none">{t("attach.case.none")}</SelectItem>
                   {openCases.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
-                      Dossier : {c.title}
+                      {t("attach.case.item", { title: c.title })}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -139,11 +138,11 @@ export function AttachSimulationDialog({
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            Annuler
+            {t("attach.cancel")}
           </Button>
           <Button onClick={() => attach.mutate()} disabled={!clientId || attach.isPending} className="gap-2">
             {attach.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-            Rattacher
+            {t("attach.submit")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -392,10 +392,10 @@ function HistoryPage() {
                                 variant="ghost"
                                 className="gap-1 text-primary"
                                 onClick={() => setAttaching({ id: e.id, title: e.title })}
-                                title="Rattacher cette simulation à un client et à son dossier"
+                                title={t("attach.button.tooltip")}
                               >
                                 <Link2 className="h-4 w-4" />
-                                <span className="hidden lg:inline">Rattacher</span>
+                                <span className="hidden lg:inline">{t("attach.button")}</span>
                               </Button>
                             )}
                             {e.client_id && (
