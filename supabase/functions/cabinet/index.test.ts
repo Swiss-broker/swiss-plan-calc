@@ -164,6 +164,7 @@ describe("cabinet — invitations", () => {
   });
 
   it("cotisation payée par le cabinet : le patron paie d'abord le siège, aucun e-mail avant le paiement", async () => {
+    profiles.find((p) => p.id === "root-1")!.plan = "active";
     const res = await call("invite", { email: "zoe@x.ch", first_name: "Zoé", last_name: "R", payer: "cabinet" }, "tok-root");
     const body = await res.json();
     expect(body).toMatchObject({ status: "awaiting_payment", checkoutUrl: "https://checkout.stripe.com/seat" });
@@ -262,5 +263,48 @@ describe("cabinet — départ d'un collaborateur", () => {
 
   it("un courtier indépendant ne peut pas « quitter » un cabinet", async () => {
     expect((await call("leave", {}, "tok-zoe")).status).toBe(409);
+  });
+
+});
+
+describe("cabinet — sièges offerts (patron au compte interne)", () => {
+  it("le cabinet paie : invitation envoyée tout de suite, aucun paiement Stripe", async () => {
+    const res = await call("invite", { email: "zoe@x.ch", first_name: "Zoé", last_name: "R", payer: "cabinet" }, "tok-root");
+    expect(await res.json()).toMatchObject({ ok: true, status: "pending" });
+    expect(calls.some((c) => c.url.includes("/v1/checkout/sessions"))).toBe(false);
+    expect(invites.find((i) => i.email === "zoe@x.ch")).toMatchObject({ status: "pending", payer: "cabinet" });
+    expect(emails).toHaveLength(1);
+    expect(emails[0].html).toContain("prise en charge par le cabinet");
+  });
+
+  it("le collaborateur invité rejoint le cabinet avec un accès actif, sans siège Stripe", async () => {
+    await call("invite", { email: "zoe@x.ch", first_name: "Zoé", last_name: "R", payer: "cabinet" }, "tok-root");
+    const res = await call("accept", { token: invites.find((i) => i.email === "zoe@x.ch")!.token }, "tok-zoe");
+    expect(res.status).toBe(200);
+    expect(profiles.find((p) => p.id === "other-1")).toMatchObject({ plan: "active", cabinet_payer: "cabinet", cabinet_seat_subscription_id: null });
+  });
+
+  it("un patron qui n'est pas interne paie toujours le siège", async () => {
+    profiles.find((p) => p.id === "root-1")!.plan = "active";
+    const res = await call("invite", { email: "zoe@x.ch", first_name: "Zoé", last_name: "R", payer: "cabinet" }, "tok-root");
+    expect(await res.json()).toMatchObject({ status: "awaiting_payment" });
+    expect(emails).toHaveLength(0);
+  });
+
+  it("passer un collaborateur en « le cabinet paie » : immédiat et gratuit", async () => {
+    const m = profiles.find((p) => p.id === M1)!;
+    Object.assign(m, { cabinet_payer: "self", cabinet_seat_subscription_id: null, plan: "expired" });
+    const res = await call("set_payer", { memberId: M1, payer: "cabinet" }, "tok-root");
+    expect(await res.json()).toMatchObject({ effective: "now" });
+    expect(calls.some((c) => c.url.includes("/v1/checkout/sessions"))).toBe(false);
+    expect(m).toMatchObject({ cabinet_payer: "cabinet", plan: "active" });
+  });
+
+  it("siège offert repassé à « il paie lui-même » : il doit régler sa cotisation", async () => {
+    const m = profiles.find((p) => p.id === M1)!;
+    Object.assign(m, { cabinet_payer: "cabinet", cabinet_seat_subscription_id: null, plan: "active" });
+    const res = await call("set_payer", { memberId: M1, payer: "self" }, "tok-root");
+    expect(await res.json()).toMatchObject({ effective: "now" });
+    expect(m).toMatchObject({ cabinet_payer: "self", plan: "expired" });
   });
 });

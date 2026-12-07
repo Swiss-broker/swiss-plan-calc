@@ -10,6 +10,7 @@ import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCabinet, callCabinet } from "@/hooks/useCabinet";
+import { usePlan } from "@/contexts/PlanContext";
 import { computeCommissionCentimes } from "@/lib/billing/commission";
 import { formatCHF } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -86,6 +87,8 @@ function CabinetPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { siege } = Route.useSearch();
+  // Patron au compte interne SwissBroker Pro : sièges « le cabinet paie » offerts.
+  const freeSeats = usePlan().plan === "internal";
 
   useEffect(() => {
     if (siege === "ok") toast.success("Paiement reçu : l'invitation part au collaborateur dans quelques instants.");
@@ -226,7 +229,7 @@ function CabinetPage() {
         </div>
       )}
 
-      <InviteForm onDone={refreshAll} />
+      <InviteForm onDone={refreshAll} freeSeats={freeSeats} />
 
       <section className="rounded-2xl border border-border bg-card p-6 shadow-card">
         <div className="mb-4 flex items-center gap-2">
@@ -241,7 +244,7 @@ function CabinetPage() {
         ) : (
           <div className="divide-y divide-border">
             {members.data.map((m) => (
-              <MemberRow key={m.id} member={m} clients={clientCounts.data?.[m.id] ?? 0} onChanged={refreshAll} />
+              <MemberRow key={m.id} member={m} clients={clientCounts.data?.[m.id] ?? 0} onChanged={refreshAll} freeSeats={freeSeats} />
             ))}
           </div>
         )}
@@ -266,9 +269,11 @@ function CabinetPage() {
   );
 }
 
-function PayerChoice({ value, onChange, name }: { value: Payer; onChange: (p: Payer) => void; name: string }) {
+function PayerChoice({ value, onChange, name, freeSeats }: { value: Payer; onChange: (p: Payer) => void; name: string; freeSeats: boolean }) {
   const opts: Array<{ v: Payer; title: string; text: string }> = [
-    { v: "cabinet", title: "Le cabinet paie", text: "Vous réglez la cotisation annuelle de ce collaborateur (paiement par carte, renouvelé chaque année)." },
+    freeSeats
+      ? { v: "cabinet", title: "Le cabinet paie (offert)", text: "Siège offert à votre cabinet : le collaborateur n'a rien à payer, et vous non plus." }
+      : { v: "cabinet", title: "Le cabinet paie", text: "Vous réglez la cotisation annuelle de ce collaborateur (paiement par carte, renouvelé chaque année)." },
     { v: "self", title: "Le collaborateur paie", text: "Il règle lui-même sa cotisation depuis son compte." },
   ];
   return (
@@ -291,7 +296,7 @@ function PayerChoice({ value, onChange, name }: { value: Payer; onChange: (p: Pa
   );
 }
 
-function InviteForm({ onDone }: { onDone: () => void }) {
+function InviteForm({ onDone, freeSeats }: { onDone: () => void; freeSeats: boolean }) {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -346,24 +351,24 @@ function InviteForm({ onDone }: { onDone: () => void }) {
         </div>
         <div className="space-y-1.5">
           <Label>Cotisation annuelle</Label>
-          <PayerChoice value={payer} onChange={setPayer} name="inv_payer" />
+          <PayerChoice value={payer} onChange={setPayer} name="inv_payer" freeSeats={freeSeats} />
         </div>
         <p className="text-xs text-muted-foreground">
-          {payer === "cabinet"
+          {payer === "cabinet" && !freeSeats
             ? "Vous passez au paiement du siège ; l'invitation part automatiquement dès le paiement confirmé."
             : "L'invitation part tout de suite par e-mail. Le lien est valable 14 jours."}{" "}
           Le collaborateur n'aura aucun compte bancaire à fournir : ses rendez-vous sont encaissés sur le compte du cabinet.
         </p>
         <Button type="submit" disabled={sending} className="gap-2">
           {sending && <Loader2 className="h-4 w-4 animate-spin" />}
-          {payer === "cabinet" ? "Payer le siège et inviter" : "Envoyer l'invitation"}
+          {payer === "cabinet" && !freeSeats ? "Payer le siège et inviter" : "Envoyer l'invitation"}
         </Button>
       </form>
     </section>
   );
 }
 
-function MemberRow({ member, clients, onChanged }: { member: Member; clients: number; onChanged: () => void }) {
+function MemberRow({ member, clients, onChanged, freeSeats }: { member: Member; clients: number; onChanged: () => void; freeSeats: boolean }) {
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmPayer, setConfirmPayer] = useState<Payer | null>(null);
@@ -379,7 +384,9 @@ function MemberRow({ member, clients, onChanged }: { member: Member; clients: nu
       toast.success(
         res.effective === "renewal"
           ? "C'est noté : la cotisation passera à sa charge à la prochaine échéance."
-          : "Cotisation désormais à sa charge.",
+          : payer === "cabinet"
+            ? "Cotisation désormais prise en charge par le cabinet."
+            : "Cotisation désormais à sa charge.",
       );
       onChanged();
     } catch (e) {
@@ -414,7 +421,7 @@ function MemberRow({ member, clients, onChanged }: { member: Member; clients: nu
           {member.cabinet_joined_at ? ` · depuis le ${fmtDate(member.cabinet_joined_at)}` : ""}
         </div>
         <div className="mt-1 text-xs">
-          Cotisation : <strong>{member.cabinet_payer === "cabinet" ? "payée par le cabinet" : "à sa charge"}</strong>
+          Cotisation : <strong>{member.cabinet_payer === "cabinet" ? (freeSeats ? "offerte par le cabinet" : "payée par le cabinet") : "à sa charge"}</strong>
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -458,8 +465,12 @@ function MemberRow({ member, clients, onChanged }: { member: Member; clients: nu
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmPayer === "cabinet"
-                ? "Vous passez au paiement d'un siège annuel pour ce collaborateur. Son abonnement personnel ne sera plus renouvelé."
-                : "Son siège reste payé jusqu'à l'échéance, puis n'est pas renouvelé : il réglera ensuite lui-même sa cotisation."}
+                ? freeSeats
+                  ? "Le siège est offert à votre cabinet : rien à payer. Son abonnement personnel ne sera plus renouvelé."
+                  : "Vous passez au paiement d'un siège annuel pour ce collaborateur. Son abonnement personnel ne sera plus renouvelé."
+                : freeSeats
+                  ? "Il devra régler lui-même sa cotisation annuelle pour garder l'accès au logiciel."
+                  : "Son siège reste payé jusqu'à l'échéance, puis n'est pas renouvelé : il réglera ensuite lui-même sa cotisation."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -71,6 +71,9 @@ type Invite = {
 const PROFILE_COLS =
   "id,email,first_name,last_name,plan,cabinet_role,cabinet_root_id,cabinet_payer,cabinet_seat_subscription_id";
 const PROTECTED_PLANS = new Set(["internal", "demo"]);
+/** Cabinets dont les sièges « le cabinet paie » sont offerts (aucun paiement
+ *  Stripe) : ceux dont le patron a un compte interne SwissBroker Pro. */
+const isFreeSeatPatron = (p: Profile) => p.plan === "internal";
 
 class HttpError extends Error {
   constructor(public code: string, public status = 400) {
@@ -410,7 +413,7 @@ export async function handleCabinetRequest(req: Request, env: Env): Promise<Resp
           last_name: lastName,
           role: "courtier",
           payer,
-          status: payer === "cabinet" ? "awaiting_payment" : "pending",
+          status: payer === "cabinet" && !isFreeSeatPatron(me) ? "awaiting_payment" : "pending",
           token,
           expires_at: inviteExpiry(),
         },
@@ -418,7 +421,7 @@ export async function handleCabinetRequest(req: Request, env: Env): Promise<Resp
       const invite = ins.data?.[0];
       if (!invite) return json({ error: "INVITE_FAILED" }, 500);
 
-      if (payer === "self") {
+      if (payer === "self" || isFreeSeatPatron(me)) {
         const sent = await sendCabinetInvite(svc, env.brevoKey, env.siteUrl, invite);
         return json({ ok: true, status: "pending", emailSent: sent });
       }
@@ -513,15 +516,47 @@ export async function handleCabinetRequest(req: Request, env: Env): Promise<Resp
           );
           return json({ ok: true, effective: "renewal" });
         }
+        // Siège offert (sans abonnement Stripe) : la prise en charge s'arrête
+        // tout de suite, le collaborateur règle désormais sa cotisation.
+        const nextPlan = PROTECTED_PLANS.has(member.plan) ? member.plan : "expired";
         await rest(svc, `profiles?id=eq.${member.id}`, {
           method: "PATCH",
           prefer: "return=minimal",
-          body: { cabinet_payer: "self", cabinet_seat_subscription_id: null },
+          body: { cabinet_payer: "self", cabinet_seat_subscription_id: null, plan: nextPlan },
         });
+        await logPlan(svc, member.id, member.plan, nextPlan, "cabinet_seat_ended");
+        await notify(
+          svc,
+          member.id,
+          "cabinet_payer_changed",
+          "Votre cotisation",
+          `${cabinet.name} ne prend plus en charge votre cotisation annuelle. Réglez-la depuis votre compte pour garder l'accès.`,
+          "/account?tab=abonnement",
+        );
         return json({ ok: true, effective: "now" });
       }
 
-      // payer === "cabinet" : le patron règle un siège pour ce collaborateur.
+      // payer === "cabinet" : siège offert pour un patron interne…
+      if (isFreeSeatPatron(me)) {
+        const nextPlan = PROTECTED_PLANS.has(member.plan) ? member.plan : "active";
+        await rest(svc, `profiles?id=eq.${member.id}`, {
+          method: "PATCH",
+          prefer: "return=minimal",
+          body: { cabinet_payer: "cabinet", cabinet_seat_subscription_id: null, plan: nextPlan },
+        });
+        await logPlan(svc, member.id, member.plan, nextPlan, "cabinet_joined");
+        if (member.email) await stopOwnRenewals(env.stripeKey, member.email);
+        await notify(
+          svc,
+          member.id,
+          "cabinet_payer_changed",
+          "Votre cotisation",
+          `${cabinet.name} prend désormais en charge votre cotisation annuelle.`,
+          "/account?tab=abonnement",
+        );
+        return json({ ok: true, effective: "now" });
+      }
+      // … sinon le patron règle un siège pour ce collaborateur.
       if (!env.stripeKey || !env.cotisationPriceId) return json({ error: "CONFIG_MISSING" }, 500);
       const session = await createSeatCheckout({
         stripeKey: env.stripeKey,
