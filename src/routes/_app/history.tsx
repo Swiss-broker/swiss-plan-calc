@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bookmark,
   GitCompare,
+  Link2,
   Loader2,
   Search,
   Star,
@@ -62,6 +63,7 @@ import {
 import { extractKpis } from "@/lib/history/registry";
 import { formatCHF } from "@/lib/format";
 import { formatDateShort } from "@/lib/i18n/format";
+import { AttachSimulationDialog } from "@/components/calculators/AttachSimulationDialog";
 
 export const Route = createFileRoute("/_app/history")({
   head: () => ({ meta: [{ title: "Historique des simulations · SwissBroker Pro" }] }),
@@ -86,6 +88,7 @@ function HistoryPage() {
   const [clientFilter, setClientFilter] = useState<string>("all"); // "all" | "none" | <clientId>
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pendingDelete, setPendingDelete] = useState<HistoryEntry | null>(null);
+  const [attaching, setAttaching] = useState<{ id: string; title: string } | null>(null);
   const [showCompare, setShowCompare] = useState(false);
 
   const { data: entries = [], isLoading } = useQuery({
@@ -383,6 +386,18 @@ function HistoryPage() {
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1">
+                            {!e.client_id && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="gap-1 text-primary"
+                                onClick={() => setAttaching({ id: e.id, title: e.title })}
+                                title="Rattacher cette simulation à un client et à son dossier"
+                              >
+                                <Link2 className="h-4 w-4" />
+                                <span className="hidden lg:inline">Rattacher</span>
+                              </Button>
+                            )}
                             {e.client_id && (
                               <Button
                                 size="sm"
@@ -444,6 +459,7 @@ function HistoryPage() {
         </CardContent>
       </Card>
 
+      <AttachSimulationDialog simulation={attaching} onOpenChange={(open) => !open && setAttaching(null)} />
       <AlertDialog open={!!pendingDelete} onOpenChange={(o) => !o && setPendingDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

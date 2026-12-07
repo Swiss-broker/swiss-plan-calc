@@ -13,6 +13,9 @@ import {
   HeartPulse,
   Wallet,
   Layers,
+  Info,
+  Users,
+  UserPlus,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -191,6 +194,36 @@ function CalculatorsLayout() {
             {CALC_WIKI_SLUGS[currentTab] && <WikiHelpLink article={CALC_WIKI_SLUGS[currentTab]} />}
           </div>
         </div>
+
+        {/* Hors dossier client : rien de ce qui est saisi ici n'est rangé chez
+            un client, il faut le dire clairement. */}
+        {!inClientContext && (
+          <div className="mb-6 flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
+            <div className="flex min-w-0 items-start gap-3">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-semibold">{t("calc.free_mode.title")}</p>
+                <p className="mt-0.5 text-amber-900/90 dark:text-amber-100/80">{t("calc.free_mode.body")}</p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <Link
+                to="/clients"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white/70 px-3 py-1.5 text-xs font-medium text-amber-950 hover:bg-white dark:border-amber-600 dark:bg-transparent dark:text-amber-100 dark:hover:bg-amber-900/40"
+              >
+                <Users className="h-3.5 w-3.5" />
+                {t("calc.free_mode.open_client")}
+              </Link>
+              <Link
+                to="/clients/new"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                {t("calc.free_mode.new_client")}
+              </Link>
+            </div>
+          </div>
+        )}
 
           {/* Emplacement unique du bouton "Mode guide" de chaque calculateur,
             entre le titre et la barre d'onglets (cahier des charges point 12) —
