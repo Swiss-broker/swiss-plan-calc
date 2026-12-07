@@ -263,7 +263,7 @@ function AccountPage() {
   const currentPlan = PLAN_CONFIG[plan] ?? PLAN_CONFIG["trial"];
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Mon profil</h1>
@@ -274,8 +274,10 @@ function AccountPage() {
         <WikiHelpLink article={ACCOUNT_TAB_WIKI_SLUGS[activeTab]} />
       </div>
 
-      {/* Onglets horizontaux */}
-      <div className="mt-6 flex gap-1 rounded-xl border border-border bg-muted/40 p-1">
+      {/* Onglets : 7 colonnes égales, icône au-dessus du libellé, tout aligné
+          sur la même ligne ; le libellé passe proprement sur deux lignes si
+          besoin, sans jamais sortir du cadre. */}
+      <div className="mt-6 grid grid-cols-7 gap-1 rounded-xl border border-border bg-muted/40 p-1">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -284,14 +286,15 @@ function AccountPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-all ${
+              title={tab.label}
+              className={`flex min-w-0 flex-col items-center justify-start gap-1 rounded-lg px-1 py-2 text-center text-xs font-medium leading-tight transition-all sm:text-[13px] ${
                 active
                   ? "bg-background text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" />
-              <span className="hidden sm:inline">{tab.label}</span>
+              <span className="hidden text-balance sm:block">{tab.label}</span>
             </button>
           );
         })}
